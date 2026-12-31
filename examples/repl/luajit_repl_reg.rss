@@ -1,0 +1,17 @@
+#include "app_config.h"
+#include <appinfo.rh>
+#include "luajit_repl.rsg"
+
+UID2 KUidAppRegistrationResourceFile
+UID3 LJREPL_APP_UID
+
+RESOURCE APP_REGISTRATION_INFO
+{
+    app_file = "luajit_repl";
+    localisable_resource_file = "\\resource\\apps\\luajit_repl";
+    localisable_resource_id = R_LUAJIT_REPL_LOCALISABLE_APP_INFO;
+    hidden = KAppNotHidden;
+    embeddability = KAppNotEmbeddable;
+    newfile = KAppDoesNotSupportNewFile;
+    launch = KAppLaunchInForeground;
+}

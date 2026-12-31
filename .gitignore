@@ -1,0 +1,23 @@
+# OS & editor
+.DS_Store
+._*
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Build & Symbian packaging outputs
+build/
+*.o
+*.obj
+*.a
+*.elf
+*.exe
+*.sis
+*.sisx
+*.rpp
+*.log

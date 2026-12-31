@@ -1,0 +1,176 @@
+diff -ruN a/src/lj_alloc.c b/src/lj_alloc.c
+--- a/src/lj_alloc.c
++++ b/src/lj_alloc.c
+@@ -1100,7 +1100,7 @@
+       if (sp->size >= extra &&
+ 	  !has_segment_link(m, sp)) { /* can't shrink if pinned */
+ 	size_t newsize = sp->size - extra;
+-	/* Prefer mremap, fall back to munmap */
++	/* Prefer mremap, fall back to munmap (Symbian uses RChunk::Adjust). */
+ 	if ((CALL_MREMAP(sp->base, sp->size, newsize, CALL_MREMAP_NOMOVE) != MFAIL) ||
+ 	    (CALL_MUNMAP(sp->base + newsize, extra) == 0)) {
+ 	  released = extra;
+diff -ruN a/src/lj_arch.h b/src/lj_arch.h
+--- a/src/lj_arch.h
++++ b/src/lj_arch.h
+@@ -105,6 +105,13 @@
+ 
+ #endif
+ 
++/* Symbian OS (S60v3 / EKA2, GCCE) is a non-POSIX embedded OS. */
++#if defined(__SYMBIAN32__) || defined(__symbian__)
++#define LJ_TARGET_SYMBIAN	1
++#else
++#define LJ_TARGET_SYMBIAN	0
++#endif
++
+ /* Set target OS properties. */
+ #if LUAJIT_OS == LUAJIT_OS_WINDOWS
+ #define LJ_OS_NAME	"Windows"
+@@ -116,6 +123,8 @@
+ #define LJ_OS_NAME	"BSD"
+ #elif LUAJIT_OS == LUAJIT_OS_POSIX
+ #define LJ_OS_NAME	"POSIX"
++#elif LJ_TARGET_SYMBIAN
++#define LJ_OS_NAME	"Symbian"
+ #else
+ #define LJ_OS_NAME	"Other"
+ #endif
+@@ -263,6 +272,7 @@
+ #define LJ_TARGET_UNIFYROT	2	/* Want only IR_BROR. */
+ #define LJ_ARCH_NUMMODE		LJ_NUMMODE_DUAL
+ 
++#ifndef LJ_ARCH_VERSION
+ #if __ARM_ARCH >= 8 || __ARM_ARCH_8__ || __ARM_ARCH_8A__
+ #define LJ_ARCH_VERSION		80
+ #elif __ARM_ARCH == 7 || __ARM_ARCH_7__ || __ARM_ARCH_7A__ || __ARM_ARCH_7R__ || __ARM_ARCH_7S__ || __ARM_ARCH_7VE__
+@@ -274,6 +284,7 @@
+ #else
+ #define LJ_ARCH_VERSION		50
+ #endif
++#endif
+ 
+ #elif LUAJIT_TARGET == LUAJIT_ARCH_ARM64
+ 
+@@ -685,10 +696,10 @@
+ #endif
+ 
+ /* Various workarounds for embedded operating systems or weak C runtimes. */
+-#if defined(__ANDROID__) || defined(__symbian__) || LJ_TARGET_XBOX360 || LJ_TARGET_WINDOWS
++#if defined(__ANDROID__) || defined(__symbian__) || LJ_TARGET_SYMBIAN || LJ_TARGET_XBOX360 || LJ_TARGET_WINDOWS
+ #define LUAJIT_NO_LOG2
+ #endif
+-#if LJ_TARGET_CONSOLE || (LJ_TARGET_IOS && __IPHONE_OS_VERSION_MIN_REQUIRED >= __IPHONE_8_0)
++#if LJ_TARGET_CONSOLE || LJ_TARGET_SYMBIAN || (LJ_TARGET_IOS && __IPHONE_OS_VERSION_MIN_REQUIRED >= __IPHONE_8_0)
+ #define LJ_NO_SYSTEM		1
+ #endif
+ 
+@@ -710,7 +721,7 @@
+ #endif
+ #endif
+ 
+-#if defined(LUAJIT_NO_UNWIND) || __GNU_COMPACT_EH__ || defined(__symbian__) || LJ_TARGET_IOS || LJ_TARGET_PS3 || LJ_TARGET_PS4 || LJ_TARGET_PS5
++#if defined(LUAJIT_NO_UNWIND) || __GNU_COMPACT_EH__ || defined(__symbian__) || LJ_TARGET_SYMBIAN || LJ_TARGET_IOS || LJ_TARGET_PS3 || LJ_TARGET_PS4 || LJ_TARGET_PS5
+ #define LJ_NO_UNWIND		1
+ #endif
+ 
+diff -ruN a/src/lj_jit.h b/src/lj_jit.h
+--- a/src/lj_jit.h
++++ b/src/lj_jit.h
+@@ -105,6 +105,14 @@
+ /* -- JIT engine parameters ----------------------------------------------- */
+ 
+ /* Optimization parameters and their defaults. Length is a char in octal! */
++#if LJ_TARGET_SYMBIAN
++#define LJ_DEFAULT_SIZEMCODE	32
++#define LJ_DEFAULT_MAXMCODE	512
++#else
++#define LJ_DEFAULT_SIZEMCODE	64
++#define LJ_DEFAULT_MAXMCODE	2048
++#endif
++
+ #define JIT_PARAMDEF(_) \
+   _(\010, maxtrace,	1000)	/* Max. # of traces in cache. */ \
+   _(\011, maxrecord,	4000)	/* Max. # of recorded IR instructions. */ \
+@@ -123,9 +131,9 @@
+   _(\011, recunroll,	2)	/* Min. unroll for true recursion. */ \
+   \
+   /* Size of each machine code area (in KBytes). */ \
+-  _(\011, sizemcode,	64) \
++  _(\011, sizemcode,	LJ_DEFAULT_SIZEMCODE) \
+   /* Max. total size of all machine code areas (in KBytes). */ \
+-  _(\010, maxmcode,	2048) \
++  _(\010, maxmcode,	LJ_DEFAULT_MAXMCODE) \
+   /* End of list. */
+ 
+ enum {
+diff -ruN a/src/lj_mcode.c b/src/lj_mcode.c
+--- a/src/lj_mcode.c
++++ b/src/lj_mcode.c
+@@ -38,6 +38,14 @@
+ void sys_icache_invalidate(void *start, size_t len);
+ #endif
+ 
++#if LJ_TARGET_SYMBIAN
++/* Implemented in LuaJitPort/src/lj_symbian_mcode.cpp (RChunk::CreateLocalCode + IMB_Range). */
++extern void *lj_symbian_mcode_alloc(size_t sz, int prot);
++extern void lj_symbian_mcode_free(void *p, size_t sz);
++extern int lj_symbian_mcode_setprot(void *p, size_t sz, int prot);
++extern void lj_symbian_mcode_sync(void *start, void *end);
++#endif
++
+ /* Synchronize data/instruction cache. */
+ void lj_mcode_sync(void *start, void *end)
+ {
+@@ -52,6 +60,8 @@
+   sys_icache_invalidate(start, (char *)end-(char *)start);
+ #elif LJ_TARGET_PPC
+   lj_vm_cachesync(start, end);
++#elif LJ_TARGET_SYMBIAN
++  lj_symbian_mcode_sync(start, end);
+ #elif defined(__GNUC__) || defined(__clang__)
+   __clear_cache(start, end);
+ #else
+@@ -103,6 +113,33 @@
+ #else
+   UNUSED(J); UNUSED(p); UNUSED(sz); UNUSED(prot);
+ #endif
++}
++
++#elif LJ_TARGET_SYMBIAN
++
++/* Executable memory comes from an RChunk::CreateLocalCode chunk. The chunk
++** is created RWX and stays writable/executable for its lifetime (Symbian has
++** no cheap mprotect); LUAJIT_SECURITY_MCODE=0 is expected for this target.
++*/
++#define MCPROT_RW	0
++#define MCPROT_RX	1
++#define MCPROT_RWX	2
++
++static void *mcode_alloc_at(uintptr_t hint, size_t sz, int prot)
++{
++  UNUSED(hint);
++  return lj_symbian_mcode_alloc(sz, prot);
++}
++
++static void mcode_free(void *p, size_t sz)
++{
++  lj_symbian_mcode_free(p, sz);
++}
++
++static void mcode_setprot(jit_State *J, void *p, size_t sz, int prot)
++{
++  UNUSED(J);
++  (void)lj_symbian_mcode_setprot(p, sz, prot);
+ }
+ 
+ #elif LJ_TARGET_POSIX
+@@ -305,7 +342,7 @@
+   uintptr_t hint;
+   int i = 0, j;
+   if (!J->mcmin)  /* Place initial range near the interpreter code. */
+-#if LJ_TARGET_OSX
++#if LJ_TARGET_OSX || LJ_TARGET_SYMBIAN
+     goto newrange;  /* But macOS doesn't give us enough space there. */
+ #else
+     mcode_setrange(J, (uintptr_t)(void *)lj_vm_exit_handler);

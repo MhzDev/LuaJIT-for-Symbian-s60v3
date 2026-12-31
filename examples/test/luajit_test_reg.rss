@@ -1,0 +1,17 @@
+#include "app_config.h"
+#include <appinfo.rh>
+#include "luajit_test.rsg"
+
+UID2 KUidAppRegistrationResourceFile
+UID3 LJTEST_APP_UID
+
+RESOURCE APP_REGISTRATION_INFO
+{
+    app_file = "luajit_test";
+    localisable_resource_file = "\\resource\\apps\\luajit_test";
+    localisable_resource_id = R_LUAJIT_TEST_LOCALISABLE_APP_INFO;
+    hidden = KAppNotHidden;
+    embeddability = KAppNotEmbeddable;
+    newfile = KAppDoesNotSupportNewFile;
+    launch = KAppLaunchInForeground;
+}

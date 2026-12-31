@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile and run C99 compat host test
+        run: |
+          cc -O2 -Wall -Wextra -std=gnu99 \
+            -D_FORTIFY_SOURCE=0 \
+            -Dvsnprintf=lj_test_vsnprintf \
+            -Dsnprintf=lj_test_snprintf \
+            tests/test_compat_host.c src/lj_symbian_compat.c \
+            -o /tmp/test_compat_host
+          /tmp/test_compat_host
+      - name: Check Python scripts syntax
+        run: |
+          python3 -m py_compile build.py deps.py precompile_lua.py examples/build.py targets/generate.py clean.py
+
+  targets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install target-generation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential patch
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Cache build tools
+        uses: actions/cache@v5
+        with:
+          path: build/tools
+          key: build-tools-${{ runner.os }}-${{ hashFiles('examples/build.py', 'deps.py', 'targets/generate.py') }}
+
+      - name: Regenerate targets with WASM buildvm
+        run: python3 targets/generate.py --target all -y
+
+      - name: Verify committed targets match generated output
+        run: git diff --exit-code -- targets/

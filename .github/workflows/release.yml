@@ -1,0 +1,148 @@
+name: Build & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0). Used when publish_release is checked."
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "Create a GitHub Release with the built files"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run C99 compat host test
+        run: |
+          cc -O2 -Wall -Wextra -std=gnu99 \
+            -D_FORTIFY_SOURCE=0 \
+            -Dvsnprintf=lj_test_vsnprintf \
+            -Dsnprintf=lj_test_snprintf \
+            tests/test_compat_host.c src/lj_symbian_compat.c \
+            -o /tmp/test_compat_host
+          /tmp/test_compat_host
+
+      - name: Check Python scripts syntax
+        run: |
+          python3 -m py_compile build.py deps.py precompile_lua.py examples/build.py targets/generate.py clean.py
+
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [armv6-vfp, armv6, armv5]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi \
+            unshield \
+            build-essential \
+            libssl-dev \
+            openssl \
+            patch
+
+      - name: Cache S60 SDK
+        uses: actions/cache@v5
+        with:
+          path: build/s60_sdk
+          key: s60-sdk-${{ runner.os }}-${{ hashFiles('deps.py') }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Cache build tools
+        uses: actions/cache@v5
+        with:
+          path: build/tools
+          key: build-tools-${{ runner.os }}-${{ hashFiles('examples/build.py', 'deps.py', 'targets/generate.py') }}
+
+      - name: Regenerate target with WASM buildvm
+        run: python3 targets/generate.py --target "${{ matrix.target }}" -y
+
+      - name: Verify generated target files are current
+        run: git diff --exit-code -- targets/
+
+      - name: Build libluajit.a and signed .sisx installers
+        run: |
+          python3 examples/build.py --target "${{ matrix.target }}" --app all -y
+
+      - name: Package target assets
+        run: |
+          mkdir -p dist
+          tar -czf "dist/libluajit-s60v3-${{ matrix.target }}.tar.gz" \
+            -C "build/${{ matrix.target }}" lib/libluajit.a include
+          cp "build/test_${{ matrix.target }}/luajit_test_${{ matrix.target }}_signed.sisx" \
+            "dist/luajit-test-s60v3-${{ matrix.target }}.sisx"
+          cp "build/repl_${{ matrix.target }}/luajit_repl_${{ matrix.target }}_signed.sisx" \
+            "dist/luajit-repl-s60v3-${{ matrix.target }}.sisx"
+          ls -lh dist/
+
+      - name: Upload target artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: target-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download all target artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: target-*
+          path: dist
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh dist/
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release && inputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          readme = Path("README.md").read_text(encoding="utf-8")
+          m = re.search(r"<!-- DOWNLOAD_START -->\s*(.*?)\s*<!-- DOWNLOAD_END -->", readme, re.S)
+          if not m:
+              raise SystemExit("Missing DOWNLOAD_START/DOWNLOAD_END markers in README.md")
+          notes = m.group(1).replace(
+              "releases/latest/download/",
+              "releases/download/${{ inputs.tag }}/",
+          )
+          blob_base = "https://github.com/${{ github.repository }}/blob/${{ inputs.tag }}/docs/"
+          notes = re.sub(
+              r'(\]\(|src=")docs/([^")]+)',
+              lambda match: f"{match.group(1)}{blob_base}{match.group(2)}?raw=true",
+              notes,
+          )
+          Path("/tmp/release-notes.md").write_text(notes.rstrip() + "\n", encoding="utf-8")
+          PY
+          gh release create "${{ inputs.tag }}" dist/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "LuaJIT 2.1 for Symbian S60v3 (${{ inputs.tag }})" \
+            --notes-file /tmp/release-notes.md
